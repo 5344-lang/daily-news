@@ -72,6 +72,12 @@
       "url": "https://pppoem.tistory.com/rss",
       "mode": "unread",
       "enabled": true
+    },
+    {
+      "name": "aitimes",
+      "url": "https://www.aitimes.com/",
+      "mode": "unread",
+      "enabled": true
     }
   ]
 }
