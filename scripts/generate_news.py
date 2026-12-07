@@ -529,6 +529,10 @@ def generate_edition(config, candidates, research, prefs):
 좋아요: {json.dumps(prefs.get("likes", [])[-15:], ensure_ascii=False)}
 싫어요: {json.dumps(prefs.get("dislikes", [])[-15:], ensure_ascii=False)}
 스키마: {{"edition_quote":"문자열","lead_story":{{"id":0,"category":"카테고리","takeaway":"핵심 한 문장"}},"articles":[{{"id":1,"category":"카테고리","takeaway":"핵심 한 문장"}}],"research_report":{{"title":"원문 제목","journal_info":"출처","full_article":"한국어 본문 3~4문단","takeaway":"핵심 한 문장"}} 또는 null}}'''
+    return gemini_json(client, prompt, temperature=0.4)
+
+
+def gemini_json(client, prompt, temperature=0.4):
     models = []
     try:
         for model in client.models.list():
@@ -545,12 +549,120 @@ def generate_edition(config, candidates, research, prefs):
     for name in models[:6]:
         try:
             response = client.models.generate_content(model=name, contents=prompt,
-                config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.4))
+                config=types.GenerateContentConfig(response_mime_type="application/json", temperature=temperature))
             return json.loads(response.text)
         except Exception as exc:
             last_error = exc
             print(f"[안내] 모델 {name} 실패: {exc}")
     raise last_error
+
+
+# ===== 임용 시책 브리핑 =====
+WEEKDAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+def build_exam_query(region, keywords, since):
+    def quote(word):
+        word = word.strip()
+        return f'"{word}"' if " " in word else word
+    regions = [quote(x) for x in (region or "").split(",") if x.strip()]
+    words = [quote(x) for x in (keywords or "").split(",") if x.strip()]
+    parts = []
+    if regions:
+        parts.append("(" + " OR ".join(regions) + ")")
+    if words:
+        parts.append("(" + " OR ".join(words) + ")")
+    if since:
+        parts.append(f"after:{since}")
+    return " ".join(parts)
+
+
+def fetch_exam_brief(brief_cfg, history, now):
+    """요일별 주제로 최근 N년 대구교육 시책 기사를 모아 면접용 브리핑을 만든다."""
+    if not brief_cfg or not brief_cfg.get("enabled", True):
+        return None
+    rotation = brief_cfg.get("rotation", {})
+    topic = rotation.get(WEEKDAY_KEYS[now.weekday()])
+    if not topic or not topic.get("keywords"):
+        return None
+    years = int(brief_cfg.get("lookback_years", 5))
+    since = f"{now.year - years + 1}-01-01"
+    query = build_exam_query(brief_cfg.get("region", "대구교육청, 대구시교육청"), topic["keywords"], since)
+    published = set(history.get("exam_brief", []))
+    feed = fetch_feed_safe(f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=ko&gl=KR&ceid=KR:ko")
+    want = max(1, min(4, int(brief_cfg.get("article_count", 2))))
+    picked, seen_titles = [], set()
+    for entry in feed.entries[:15]:
+        title, link = entry.get("title", "").strip(), entry.get("link", "").strip()
+        if not title or not link:
+            continue
+        source = entry.get("source", {}).get("title", "")
+        if " - " in title:
+            head, tail = title.rsplit(" - ", 1)
+            if not source or tail.strip() == source.strip():
+                title, source = head, source or tail
+        key = re.sub(r"\W+", "", title)[:25]
+        if key in seen_titles or key in published or link in published:
+            continue
+        seen_titles.add(key)
+        url = decode_google_news_url(link)
+        if not url or url in published:
+            continue
+        _, body = scrape_generic_article(url, max_len=3000)
+        if len(body) < MIN_ARTICLE_BODY:
+            continue
+        date = ""
+        if entry.get("published_parsed"):
+            date = time.strftime("%Y-%m-%d", entry.published_parsed)
+        picked.append({"title": title.strip(), "source": source.strip() or "뉴스", "url": url,
+                       "date": date, "body": body, "_key": key})
+        if len(picked) >= want:
+            break
+        time.sleep(1)
+    if not picked:
+        print(f"[안내] 임용 브리핑: '{topic.get('name')}' 주제 새 기사 없음")
+        return None
+
+    ai = {}
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if api_key:
+        role = brief_cfg.get("role", "전문상담교사")
+        region_name = brief_cfg.get("region_name", "대구")
+        prompt = f'''{region_name} {role} 임용 2차 심층면접을 준비하는 수험생을 위한 교육 시책 브리핑 편집자입니다. JSON만 반환하세요.
+오늘 주제: {topic.get("name")}
+아래 기사 원문만 근거로 작성하세요. 기사에 없는 사업명·수치·사실을 지어내지 마세요.
+기사: {json.dumps([{"idx": i, "title": a["title"], "date": a["date"], "body": a["body"][:2500]} for i, a in enumerate(picked)], ensure_ascii=False)}
+각 기사마다:
+- program: 기사에 나온 교육청 사업·정책의 공식 명칭 그대로 (없으면 "")
+- points: 핵심 내용 3개 (각 한 문장, 대상·운영 방식·목적 위주)
+- counselor_role: 이 사업에서 {role}가 할 수 있는 역할이나 면접 답변에 연결할 방법 1~2문장
+마지막으로 오늘 기사들을 바탕으로 {region_name} 2차 면접에 나올 법한 문제 1개를 만드세요.
+- question.type: "구상형" 또는 "즉답형"
+- question.text: 실제 면접 문제 문체로 (예: "~방안을 3가지 말하시오.")
+- question.hint: 답변 키워드 3개를 쉼표로
+스키마: {{"items":[{{"idx":0,"program":"","points":["","",""],"counselor_role":""}}],"question":{{"type":"","text":"","hint":""}}}}'''
+        try:
+            ai = gemini_json(genai.Client(api_key=api_key), prompt, temperature=0.3)
+        except Exception as exc:
+            print(f"[안내] 임용 브리핑 AI 정리 실패, 기사만 수록: {exc}")
+            ai = {}
+    by_idx = {item.get("idx"): item for item in (ai.get("items") or []) if isinstance(item, dict)}
+    items = []
+    for i, article in enumerate(picked):
+        info = by_idx.get(i, {})
+        points = [clean_article_text(p, 240) for p in (info.get("points") or []) if p][:3]
+        if not points:
+            points = [make_takeaway(article["body"], article["title"])]
+        items.append({"title": article["title"], "source": article["source"], "url": article["url"],
+                      "date": article["date"], "program": clean_article_text(info.get("program", ""), 80),
+                      "points": points, "counselor_role": clean_article_text(info.get("counselor_role", ""), 300)})
+    question = ai.get("question") if isinstance(ai.get("question"), dict) else None
+    if question and not question.get("text"):
+        question = None
+    history["exam_brief"] = (history.get("exam_brief", []) + [a["url"] for a in picked] + [a["_key"] for a in picked])[-600:]
+    print(f"[수집] 임용 브리핑 | 주제={topic.get('name')} | 기사={len(items)} | 질문={bool(question)}")
+    return {"title": brief_cfg.get("title", "임용 시책 노트"), "topic": topic.get("name", ""),
+            "since": since, "items": items, "question": question}
 
 
 def main():
@@ -570,6 +682,11 @@ def main():
     research = fetch_research_candidates(config.get("research_feeds", []), history)
     blogs = fetch_blog_articles(config.get("blogs", []), history["blogs"])
     ai = generate_edition(config, news, research, prefs)
+    exam_brief = None
+    try:
+        exam_brief = fetch_exam_brief(config.get("exam_brief"), history, now)
+    except Exception as exc:
+        print(f"[경고] 임용 브리핑 생성 실패(신문은 계속 발행): {exc}")
     by_id = {entry["id"]: entry for entry in news}
 
     def enrich(item, filename, candidate=None):
@@ -684,11 +801,12 @@ def main():
     edition = {"paper_name": config.get("paper_name", "DAILY NEWS"), "date": now.strftime("%Y-%m-%d"),
                "date_kr": f"{now.year}년 {now.month}월 {now.day}일 ({weekdays[now.weekday()]})",
                "show_weather": show_weather, "weather": weather, "edition_quote": ai.get("edition_quote", ""),
-               "lead_story": lead, "articles": articles, "research_report": report, "blog_articles": blogs}
+               "lead_story": lead, "articles": articles, "research_report": report, "blog_articles": blogs,
+               "exam_brief": exam_brief}
     save_json("data/today.json", edition)
     cleanup_images(edition)
     save_json("data/published_history.json", history)
-    print(f"[완료] {edition['date_kr']} 신문 발행 성공! (기사 {bool(lead) + len(articles)}건, 연구 {bool(report)}건, 블로그 {len(blogs)}건)")
+    print(f"[완료] {edition['date_kr']} 신문 발행 성공! (기사 {bool(lead) + len(articles)}건, 연구 {bool(report)}건, 블로그 {len(blogs)}건, 임용 브리핑 {len(exam_brief['items']) if exam_brief else 0}건)")
 
 
 if __name__ == "__main__":

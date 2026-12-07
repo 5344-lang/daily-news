@@ -229,6 +229,24 @@
       padding-top: 3px;
       font-weight: 900;
     }
+    .exam-item {
+      border-bottom: 1px dashed var(--border);
+      padding: 10px 0 14px;
+      break-inside: avoid;
+    }
+    .exam-item h4 { margin: 4px 0 8px; font-size: 1.15em; line-height: 1.4; }
+    .exam-program { font-weight: 900; font-size: 0.9em; letter-spacing: 0.02em; }
+    .exam-points { margin: 6px 0 8px; padding-left: 1.2em; line-height: 1.65; }
+    .exam-points li { margin-bottom: 4px; }
+    .exam-question {
+      margin-top: 14px;
+      padding: 12px 14px;
+      border: 2px solid var(--ink);
+      break-inside: avoid;
+    }
+    .exam-q-label { font-weight: 900; font-size: 0.85em; margin-bottom: 6px; }
+    .exam-question p { margin: 4px 0; font-weight: 700; line-height: 1.6; }
+    .exam-question details summary { cursor: pointer; font-size: 0.85em; text-decoration: underline; }
     .takeaway {
       margin: 12px 0;
       padding: 8px 12px;
@@ -1283,6 +1301,44 @@
         </section>`;
     }
 
+    function renderExamBrief(b) {
+      if (!b || !b.items || b.items.length === 0) return '';
+      const items = b.items.map((it, idx) => {
+        const key = `exam_${idx}`;
+        const points = (it.points || []).filter(Boolean);
+        registerArticle(key, {
+          title: it.title,
+          category: `${b.title || '임용 시책 노트'} · ${b.topic || ''}`,
+          source: it.source || '',
+          url: it.url,
+          image: '',
+          full_article: [it.program ? `사업: ${it.program}` : '', ...points.map(p => '· ' + p),
+                         it.counselor_role ? `상담교사 연결: ${it.counselor_role}` : ''].filter(Boolean).join('\n')
+        });
+        return `
+          <div class="exam-item">
+            ${it.program ? `<div class="exam-program">${escapeHtml(it.program)}</div>` : ''}
+            <h4>${escapeHtml(it.title)}</h4>
+            <ul class="exam-points">${points.map(p => `<li>${escapeHtml(p)}</li>`).join('')}</ul>
+            ${it.counselor_role ? `<div class="takeaway">상담교사 연결: ${escapeHtml(it.counselor_role)}</div>` : ''}
+            <div class="source-line">${escapeHtml(it.source || '')}${it.date ? ' · ' + escapeHtml(it.date) : ''} · <a class="read-more" href="${escapeHtml(safeUrl(it.url))}" target="_blank" rel="noopener noreferrer">원문 출처</a></div>
+            ${renderActionBar(key, false)}
+          </div>`;
+      }).join('');
+      const q = b.question && b.question.text ? `
+          <div class="exam-question">
+            <div class="exam-q-label">오늘의 면접 문제${b.question.type ? ' · ' + escapeHtml(b.question.type) : ''}</div>
+            <p>${escapeHtml(b.question.text)}</p>
+            ${b.question.hint ? `<details><summary>답변 키워드 보기</summary><p>${escapeHtml(b.question.hint)}</p></details>` : ''}
+          </div>` : '';
+      return `
+        <section class="special-section exam-brief">
+          <span class="cat-tag dark">${escapeHtml(b.title || '임용 시책 노트')} · ${escapeHtml(b.topic || '')}</span>
+          ${items}
+          ${q}
+        </section>`;
+    }
+
     function renderBlogs(blogs) {
       if (!blogs || blogs.length === 0) return '';
       return blogs.map((b, idx) => {
@@ -1398,7 +1454,7 @@
         }).join('');
 
         document.getElementById('content').innerHTML =
-          frontHtml + articlesHtml + renderResearch(ed.research_report) + renderBlogs(ed.blog_articles);
+          frontHtml + renderExamBrief(ed.exam_brief) + articlesHtml + renderResearch(ed.research_report) + renderBlogs(ed.blog_articles);
 
         setMode(mode);
         if (showWeather) updateLiveLocationWeather();
@@ -1576,6 +1632,7 @@
       const prevHourKst = loadedConfig ? (loadedConfig.publish_hour_kst ?? 6) : 6;
 
       const newConfig = {
+        ...(loadedConfig || {}),
         paper_name: document.getElementById('cfg-paper-name').value.trim() || 'DAILY NEWS',
         site_url: (loadedConfig && loadedConfig.site_url) || location.href.split('?')[0],
         publish_hour_kst: isNaN(publishHourKst) ? 6 : publishHourKst,
