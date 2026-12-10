@@ -75,7 +75,7 @@
     },
     {
       "name": "aitimes",
-      "url": "https://www.aitimes.com/",
+      "url": "https://www.aitimes.com/rss/allArticle.xml",
       "mode": "unread",
       "enabled": true
     }

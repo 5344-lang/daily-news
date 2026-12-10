@@ -427,14 +427,54 @@ def normalize_blog_rss(raw_url):
     return f"https://rss.blog.naver.com/{match.group(1)}.xml" if match else value
 
 
+COMMON_FEED_PATHS = ("/rss/allArticle.xml", "/rss", "/feed", "/rss.xml", "/feed.xml", "/atom.xml")
+
+
+def discover_feed_url(page_url):
+    """홈페이지 주소가 들어오면 페이지의 RSS 링크(또는 흔한 RSS 경로)를 찾아 준다."""
+    try:
+        response = requests.get(page_url, headers=HEADERS, timeout=(5, 15))
+        response.raise_for_status()
+        soup = BeautifulSoup(response.text, "html.parser")
+        for link in soup.find_all("link", rel=lambda v: v and "alternate" in v):
+            kind = (link.get("type") or "").lower()
+            if ("rss" in kind or "atom" in kind) and link.get("href"):
+                return urljoin(response.url, link["href"])
+    except requests.RequestException:
+        pass
+    parsed = urlparse(page_url)
+    base = f"{parsed.scheme}://{parsed.netloc}"
+    for path in COMMON_FEED_PATHS:
+        candidate = base + path
+        if fetch_feed_safe(candidate, retries=0).entries:
+            return candidate
+    return ""
+
+
+def clean_feed_link(raw):
+    link = (raw or "").strip()
+    # 네이버 블로그 RSS 링크의 추적용 꼬리(?fromRss=...)만 떼고, 뉴스 사이트의 ?idxno= 같은 주소는 그대로 둔다
+    if "blog.naver.com" in link or "fromRss" in link or "utm_" in link:
+        return link.split("?")[0]
+    return link
+
+
 def fetch_blog_articles(configured, published):
     results = []
     for blog in configured:
         if not blog.get("enabled", True) or not blog.get("url"):
             continue
-        feed = fetch_feed_safe(normalize_blog_rss(blog["url"]))
+        feed_url = normalize_blog_rss(blog["url"])
+        feed = fetch_feed_safe(feed_url)
+        if not feed.entries:
+            found = discover_feed_url(feed_url)
+            if found:
+                print(f"[안내] {blog.get('name', '블로그')}: RSS 주소를 찾아 사용합니다 → {found}")
+                feed = fetch_feed_safe(found)
+        unseen = sum(1 for e in feed.entries[:10] if clean_feed_link(e.get("link", "")) not in published)
+        print(f"[블로그] {blog.get('name', '블로그')}: 글 {len(feed.entries)}개, 아직 안 실린 글 {unseen}개")
         for entry in feed.entries[:10]:
-            link = entry.get("link", "").split("?")[0]
+            link = clean_feed_link(entry.get("link", ""))
             if not link or link in published:
                 continue
             target = link
